@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#000000" />
+  <title>GARGANTUA — Schwarzschild Black Hole Raytracer</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="hud"></div>
+
+  <div id="panel"></div>
+
+  <div id="toolbar"></div>
+
+  <div id="help"></div>
+
+  <div id="error" class="overlay">
+    <div class="card">
+      <h2>⚠ GARGANTUA</h2>
+      <div class="msg">An error occurred.</div>
+      <div class="hint">Try reloading. If it persists, your GPU/browser may not support WebGL2 HDR rendering.</div>
+    </div>
+  </div>
+
+  <div id="loading" class="overlay">
+    <div class="loader">
+      <div class="ring"></div>
+      <div class="loadtxt">INTEGRATING GEODESICS…</div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
