@@ -26,6 +26,10 @@ Captured from the headless render validation (see `test/test-report.md` for the 
 
 ![GARGANTUA cinematic view](test/screenshot-cinematic.png)
 
+**Starship preset** — first-person cockpit view: the ship is placed at the radial midpoint of the accretion disk (distance to the horizon equals distance to the disk's outer edge) and floats above the equatorial plane so the disk never blocks the view; drag to look around with the centre reticle:
+
+![GARGANTUA starship FPS view](test/screenshot-starship.png)
+
 ## What is implemented
 
 - **Schwarzschild null-geodesic integration** in the fragment shader (`js/shaders.js` → `raytracerFrag`). No black sphere, no disk texture, no baked video.
@@ -36,6 +40,7 @@ Captured from the headless render validation (see `test/test-report.md` for the 
 - **Post-processing**: HDR half-float render target, threshold bloom, separable Gaussian blur, ACES filmic tonemap, exposure, chromatic aberration, vignette, film grain.
 - **Three quality tiers**: Standard / High / Cinematic (control step count and render resolution; mobile is auto-detected and down-scaled).
 - **Orbit controls**: rotate, zoom, pinch, pan, damping, with 4 view presets and a cinematic camera loop.
+- **Starship FPS preset**: first-person cockpit placed mid-disk above the equatorial plane (distance to horizon = distance to disk outer edge); drag to look around (yaw/pitch), wheel to change orbital radius while staying above the disk, with a centre reticle.
 - **21 tunable parameters** grouped in the right-side panel: disk geometry, temperature, relativistic effects, sky, bloom/tonemap/CA/vignette/grain, and integrator settings.
 - **10 debug views** (0–9) and a full keyboard shortcut map.
 - **State persistence** via `localStorage`, WebGL context-lost recovery, and a URL/automation screenshot API.
@@ -48,8 +53,10 @@ Captured from the headless render validation (see `test/test-report.md` for the 
 | Drag / touch | Rotate around the hole |
 | Wheel / pinch | Zoom in/out |
 | Right-drag | Pan |
-| `1`–`4` | View presets |
+| `F1`–`F5` | View presets (5 = Starship FPS) |
 | `0`–`9` | Debug views |
+| Drag (in Starship) | Look around |
+| Wheel (in Starship) | Change orbital radius while staying above the disk plane |
 | `[` / `]` | Lower / raise quality tier |
 | `C` | Cinematic camera loop |
 | `P` / `Space` | Pause time |
@@ -66,9 +73,11 @@ The page exposes `window.GARGANTUA` for scripting and screenshots:
 ```js
 window.GARGANTUA.setDebug(3);          // disk-only view
 window.GARGANTUA.setQuality('Cinematic');
-window.GARGANTUA.gotoPreset(4);        // 1-based, same as hotkeys
+window.GARGANTUA.gotoPreset(5);        // 1-based: 5 enters Starship FPS
 window.GARGANTUA.capture('my-shot');   // PNG download, also stores lastShot
 window.GARGANTUA.toggleCinematic();
+window.GARGANTUA.setFPS(true);         // enter Starship FPS programmatically
+window.GARGANTUA.getFPS();             // { rMid, floatH, radius, phi, theta }
 ```
 
 URL parameters:
@@ -97,6 +106,7 @@ URL parameters:
 └── test/
     ├── screenshot-default.png
     ├── screenshot-cinematic.png
+    ├── screenshot-starship.png
     └── test-report.md
 ```
 
