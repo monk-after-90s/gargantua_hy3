@@ -274,6 +274,7 @@ void main(){
 
   float ring = exp(-pow((b - BCRIT) / 0.05, 2.0));
   vec3 ringCol = vec3(1.0, 0.92, 0.82) * ring * uRingStrength;
+  if (captured) ringCol = vec3(0.0);   // nothing escapes from inside the horizon
 
   float bend = acos(clamp(dot(dir0, normalize(dir)), -1.0, 1.0));
 

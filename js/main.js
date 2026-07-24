@@ -49,6 +49,7 @@ const PRESETS = [
   { name: 'Top-down',    radius: 30, phi: 0.18, theta: 0.5 },
   { name: 'Close-up',    radius: 9,  phi: 1.20, theta: 0.9 },
   { name: 'Starship',    fps: true, theta: 0.6, orbitSpeed: 0.13 },
+  { name: 'Falling',     fall: true },
 ];
 
 const DEBUG_NAMES = [
@@ -73,6 +74,7 @@ let guiVisible = true;
 let hudVisible = true;
 let timeScale = 1.0;
 let fpsMode = false;   // first-person "starship" cockpit camera
+let fallMode = false;  // scripted plunge across the event horizon
 
 // First-person cockpit state: the camera orbits the hole (theta advances with
 // time) while the user free-looks via yaw/pitch offsets layered on top of an
@@ -96,6 +98,29 @@ const FPS_LIMITS = { minR: 2, maxR: 200, pitch: 1.4 };
 function fpsApplyOrbit() {
   FPS.radius = Math.hypot(FPS.rMid, FPS.floatH);
   FPS.phi = Math.atan2(FPS.rMid, FPS.floatH); // polar angle from +Y axis
+}
+
+// Scripted plunge across the event horizon (HORIZON = 1.0 in shader units).
+// radius eases from startR down to minR (well inside the horizon) with an
+// accelerating infall; the camera always faces the centre, so the black-hole
+// shadow swells to fill the screen and then goes black once r < HORIZON.
+const FALL = {
+  startR: 30,      // starting radial distance (rs)
+  minR: 0.12,      // final radial distance — safely inside the horizon
+  dur: 11.0,       // seconds per plunge cycle
+  theta0: 0.7,
+  phiBase: 1.25,   // slightly above the equatorial plane so the disk stays visible
+};
+let fallT = 0;     // seconds elapsed within the current plunge (loops at dur)
+
+function setFallCam(t) {
+  const p = THREE.MathUtils.clamp(t / FALL.dur, 0, 1);
+  const ease = Math.pow(1 - p, 3.0);                 // slow start, rapid plunge
+  const radius = FALL.startR * ease + FALL.minR;
+  const theta = FALL.theta0 + p * 1.2 + 0.2 * Math.sin(p * 6.0);
+  const phi = FALL.phiBase + 0.18 * Math.sin(p * 5.0);
+  controls.setSpherical(radius, phi, theta);
+  controls.target.set(0, 0, 0);
 }
 
 
@@ -279,7 +304,13 @@ function loop() {
 
   if (!paused) simTime += dt * timeScale;
 
-  if (cinematic) {
+  if (fallMode) {
+    if (!paused) {
+      fallT += dt * timeScale;
+      if (fallT > FALL.dur) fallT -= FALL.dur;   // loop the plunge
+    }
+    setFallCam(fallT);
+  } else if (cinematic) {
     setCinematicCam(simTime);
   } else if (fpsMode && !paused) {
     FPS.theta += FPS.orbitSpeed * dt * timeScale;
@@ -392,6 +423,7 @@ function buildUI() {
     ['Preset 3', () => gotoPreset(2)],
     ['Preset 4', () => gotoPreset(3)],
     ['Starship', () => gotoPreset(4)],
+    ['Falling', () => gotoPreset(5)],
     ['Quality: ' + quality, cycleQuality],
     ['Cinematic', toggleCinematic],
     ['Music', toggleMusic],
@@ -415,8 +447,9 @@ function buildUI() {
       <h2>GARGANTUA — Controls</h2>
       <ul>
         <li><b>Drag</b> orbit · <b>Wheel / pinch</b> zoom · <b>Right-drag</b> pan</li>
-        <li><b>0-9</b> debug views · <b>F1-F5</b> view presets (5 = Starship cockpit)</li>
+        <li><b>0-9</b> debug views · <b>F1-F6</b> view presets (5 = Starship cockpit, 6 = Falling into horizon)</li>
         <li><b>Starship FPS</b>: ship rides mid-disk above the plane (dist-to-horizon = dist-to-disk-edge); <b>drag</b> to look around, <b>wheel</b> to change orbit radius</li>
+        <li><b>Falling</b>: scripted plunge toward the hole; the shadow swells to fill the screen and goes black once you cross the event horizon (r &lt; 1), then loops</li>
         <li><b>C</b> cinematic cam · <b>Space / P</b> pause · <b>[ ]</b> quality down/up</li>
         <li><b>H</b> HUD · <b>G</b> panel · <b>M</b> music · <b>S</b> screenshot · <b>R</b> reset · <b>?</b> this</li>
       </ul>
@@ -430,7 +463,11 @@ function updateHUD() {
   if (!stats) return;
   const cam = controls.getSpherical();
   const dist = fpsMode ? FPS.radius.toFixed(1) + ' (FPS)' : cam.radius.toFixed(1);
-  const mode = fpsMode ? '<b>STARSHIP</b>' : cinematic ? '<b>CINEMATIC</b>' : (paused ? '<b>PAUSED</b>' : 'interactive');
+  let mode;
+  if (fallMode) mode = (cam.radius < 1.0) ? '<b>FALLEN IN</b>' : '<b>FALLING</b>';
+  else if (fpsMode) mode = '<b>STARSHIP</b>';
+  else if (cinematic) mode = '<b>CINEMATIC</b>';
+  else mode = paused ? '<b>PAUSED</b>' : 'interactive';
   stats.innerHTML = `
     <div>FPS <b>${fps.toFixed(0)}</b></div>
     <div>Quality <b>${quality}</b></div>
@@ -469,13 +506,33 @@ function exitFPS() {
   document.body.classList.remove('fps');
 }
 
+function enterFall() {
+  fallMode = true;
+  fpsMode = false;
+  cinematic = false;
+  tween = null;
+  controls.enabled = false;          // scripted plunge; ignore user orbit
+  document.body.classList.remove('fps');
+  fallT = 0;
+  setFallCam(0);
+  updateHUD();
+}
+
+function exitFall() {
+  fallMode = false;
+  controls.enabled = true;
+}
+
 function gotoPreset(i) {
   if (i < 0 || i >= PRESETS.length) return;
   const p = PRESETS[i];
   if (p.fps) {
     enterFPS(i);
+  } else if (p.fall) {
+    enterFall();
   } else {
     exitFPS();
+    exitFall();
     cinematic = false;
     tween = { radius: p.radius, phi: p.phi, theta: p.theta };
   }
@@ -560,6 +617,7 @@ function resetAll() {
   quality = 'High';
   applyQuality('High');
   exitFPS();
+  exitFall();
   controls.setSpherical(PRESETS[0].radius, PRESETS[0].phi, PRESETS[0].theta);
   controls.target.set(0, 0, 0);
   cinematic = false;
@@ -610,7 +668,7 @@ function saveState() {
   try {
     const cam = controls.getSpherical();
     const state = {
-      P, quality, debug: U.uDebug.value, cinematic, fps: fpsMode,
+      P, quality, debug: U.uDebug.value, cinematic, fps: fpsMode, fall: fallMode,
       cam: { radius: cam.radius, phi: cam.phi, theta: cam.theta },
       fpsState: { rMid: FPS.rMid, floatH: FPS.floatH, theta: FPS.theta, yawOffset: FPS.yawOffset, pitchOffset: FPS.pitchOffset },
     };
@@ -634,6 +692,15 @@ function loadState() {
     if (typeof s.debug === 'number') U.uDebug.value = s.debug;
     if (s.cam) controls.setSpherical(s.cam.radius, s.cam.phi, s.cam.theta);
     cinematic = !!s.cinematic;
+    if (s.fall) {
+      fallMode = true;
+      fpsMode = false;
+      controls.enabled = false;
+      document.body.classList.remove('fps');
+      cinematic = false;
+      fallT = 0;
+      setFallCam(0);
+    }
     if (s.fps) {
       fpsMode = true;
       controls.enabled = false;
@@ -664,12 +731,15 @@ function applyURL() {
   if (!isNaN(pr) && pr >= 1 && pr <= PRESETS.length) {
     const p = PRESETS[pr - 1];
     if (p.fps) enterFPS(pr - 1);
+    else if (p.fall) enterFall();
     else {
       exitFPS();
+      exitFall();
       controls.setSpherical(p.radius, p.phi, p.theta);
     }
   }
   if (params.get('fps') === '1') enterFPS(PRESETS.length - 1);
+  if (params.get('fall') === '1') enterFall();
   const cam = params.get('cam');
   if (cam) {
     const parts = cam.split(',').map(parseFloat);
@@ -691,6 +761,7 @@ function onKey(e) {
     scheduleSave();
   } else if (k === 'c' || k === 'C') {
     if (fpsMode) exitFPS();
+    if (fallMode) exitFall();
     toggleCinematic();
   } else if (k === 'h' || k === 'H') {
     toggleHUD();
@@ -716,8 +787,8 @@ function onKey(e) {
     const idx = QUALITY_ORDER.indexOf(quality);
     applyQuality(QUALITY_ORDER[Math.min(QUALITY_ORDER.length - 1, idx + 1)]);
     updateHUD();
-  } else if (k === 'F1' || k === 'F2' || k === 'F3' || k === 'F4' || k === 'F5') {
-    gotoPreset({ F1: 0, F2: 1, F3: 2, F4: 3, F5: 4 }[k]);
+  } else if (k === 'F1' || k === 'F2' || k === 'F3' || k === 'F4' || k === 'F5' || k === 'F6') {
+    gotoPreset({ F1: 0, F2: 1, F3: 2, F4: 3, F5: 4, F6: 5 }[k]);
   }
 }
 
@@ -817,6 +888,8 @@ function init() {
     setFPS: (b) => { if (b) enterFPS(PRESETS.length - 1); else exitFPS(); },
     isFPS: () => fpsMode,
     getFPS: () => ({ rMid: FPS.rMid, floatH: FPS.floatH, radius: FPS.radius, phi: FPS.phi, theta: FPS.theta }),
+    setFall: (b) => { if (b) enterFall(); else exitFall(); },
+    isFall: () => fallMode,
     presets: PRESETS.map((p) => p.name),
   };
 
