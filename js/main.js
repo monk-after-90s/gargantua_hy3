@@ -78,13 +78,13 @@ let fpsMode = false;   // first-person "starship" cockpit camera
 // time) while the user free-looks via yaw/pitch offsets layered on top of an
 // auto-facing direction (which keeps the hole roughly centred by default).
 // The ship sits at radial distance `rMid` from the hole and at height `floatH`
-// above the equatorial (disk) plane. radius/phi are derived so that the ship
-// is the radial midpoint between the hole and the disk's outer edge.
+// just above the equatorial (disk) plane. radius/phi are derived so that the
+// ship is the radial midpoint between the hole and the disk's outer edge.
 const FPS = {
   rMid: 6,            // radial (xz) distance from the hole — set in enterFPS
-  floatH: 3,          // height above the equatorial (disk) plane
-  radius: 6.71,       // derived: hypot(rMid, floatH)
-  phi: 1.11,          // derived polar angle from +Y
+  floatH: 0.24,       // height above the equatorial (disk) plane (skimming)
+  radius: 6.005,      // derived: hypot(rMid, floatH)
+  phi: 1.53,          // derived polar angle from +Y
   theta: 0.6,
   orbitSpeed: 0.13,   // rad/sec around the hole
   yawOffset: 0,       // user head turn (left/right)
@@ -452,7 +452,7 @@ function enterFPS(i) {
   // outer edge (so distance-to-horizon == distance-to-disk-edge), then float
   // it above the equatorial plane so the bright disk never blocks the view.
   FPS.rMid = P.diskOuter * 0.5;
-  FPS.floatH = Math.max(P.diskOuter * 0.25, 2.5);
+  FPS.floatH = Math.max(P.diskOuter * 0.02, 0.15);
   FPS.theta = p.theta;
   if (p.orbitSpeed) FPS.orbitSpeed = p.orbitSpeed;
   FPS.yawOffset = 0;

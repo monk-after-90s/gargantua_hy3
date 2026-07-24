@@ -77,13 +77,13 @@ The test script:
 - **Request failures**: none (favicon suppressed with `data:,`)
 - **Black-screen test**: passed — 6013 of 6400 sampled pixels were non-black, with a bright highlight channel sum of 764/765
 - **Debug views, quality tiers, presets, cinematic loop, Starship FPS**: all executed without exceptions
-- **Starship geometry**: verified — `rMid = 6.0` equals `diskOuter / 2`, `floatH = 3.0`, and `radius == distanceToDiskEdge` to within floating-point error
+- **Starship geometry**: verified — `rMid = 6.0` equals `diskOuter / 2`, `floatH = 0.24`, and `radius == distanceToDiskEdge` to within floating-point error
 
 ## Visual inspection
 
 - `test/screenshot-default.png` (default Oblique/High quality): shows a deep black shadow, a crisp bright photon ring, a warped accretion disk with a Doppler-brightened (white/blue) side and a dimmer (orange/red) side, and a lensed starfield behind it.
 - `test/screenshot-cinematic.png` (after preset/quality exercise): the camera moved to the Close-up preset with `Cinematic` quality; the black hole, photon ring, and turbulent disk remain correctly rendered.
-- `test/screenshot-starship.png` (Starship FPS preset): first-person cockpit with the centre reticle. The ship sits at the radial midpoint of the disk (`rMid = 6 rs`, `diskOuter = 12 rs`), floats `3 rs` above the equatorial plane, and orbits at `~6.7 rs` from the hole; the black hole/disk fills the forward view.
+- `test/screenshot-starship.png` (Starship FPS preset): first-person cockpit with the centre reticle. The ship sits at the radial midpoint of the disk (`rMid = 6 rs`, `diskOuter = 12 rs`) and skims just `0.24 rs` above the bright equatorial plane, orbiting at `~6.0 rs` from the hole; the black hole shadow and photon ring dominate the centre with the luminous disk sweeping beneath/around, matching the requested "close to the disk" reference.
 
 ## Manual acceptance checklist
 
@@ -95,8 +95,8 @@ If you open the project in a browser, you should verify:
 - [ ] Dragging rotates the view; the wheel zooms.
 - [ ] `F1`–`F5` jump to the five presets (5 = Starship).
 - [ ] `0`–`9` switch debug views.
-- [ ] Starship FPS: drag looks around, wheel changes orbital radius while the ship stays above the disk plane, and the ship keeps orbiting the hole.
-- [ ] Starship FPS: the ship starts mid-disk (equidistant from the horizon and the disk's outer edge) and floats above the bright disk plane so the view is not blocked.
+- [ ] Starship FPS: drag looks around, wheel changes orbital radius while the ship skims just above the disk plane, and the ship keeps orbiting the hole.
+- [ ] Starship FPS: the ship starts mid-disk (equidistant from the horizon and the disk's outer edge) and skims just above the bright disk plane so the view hugs the disk like the reference image.
 - [ ] `[` / `]` change quality and the HUD reflects the new tier.
 - [ ] `C` starts the cinematic camera loop.
 - [ ] `S` downloads a PNG screenshot.
