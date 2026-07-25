@@ -49,7 +49,6 @@ const PRESETS = [
   { name: 'Top-down',    radius: 30, phi: 0.18, theta: 0.5 },
   { name: 'Close-up',    radius: 9,  phi: 1.20, theta: 0.9 },
   { name: 'Starship',    fps: true, theta: 0.6, orbitSpeed: 0.13 },
-  { name: 'Falling',     fall: true },
 ];
 
 const DEBUG_NAMES = [
@@ -74,54 +73,26 @@ let guiVisible = true;
 let hudVisible = true;
 let timeScale = 1.0;
 let fpsMode = false;   // first-person "starship" cockpit camera
-let fallMode = false;  // scripted plunge across the event horizon
+let pendingFPS = false; // true while gliding into the cockpit (tween in progress)
 
-// First-person cockpit state: the camera orbits the hole (theta advances with
-// time) while the user free-looks via yaw/pitch offsets layered on top of an
-// auto-facing direction (which keeps the hole roughly centred by default).
-// The ship sits at radial distance `rMid` from the hole and at height `floatH`
-// just above the equatorial (disk) plane. radius/phi are derived so that the
-// ship is the radial midpoint between the hole and the disk's outer edge.
+// First-person cockpit ("Starship") state. The ship has a real world-space
+// position `pos` that the orbital motion rotates around the hole, while the
+// user free-looks via yaw/pitch offsets on top of an auto-facing direction
+// (which keeps the hole roughly centred). WASD/QE let the pilot fly forward,
+// back, strafe and up/down along the current view direction.
 const FPS = {
-  rMid: 6,            // radial (xz) distance from the hole — set in enterFPS
-  floatH: 0.24,       // height above the equatorial (disk) plane (skimming)
-  radius: 6.005,      // derived: hypot(rMid, floatH)
-  phi: 1.53,          // derived polar angle from +Y
-  theta: 0.6,
-  orbitSpeed: 0.13,   // rad/sec around the hole
-  yawOffset: 0,       // user head turn (left/right)
-  pitchOffset: 0,     // user head turn (up/down)
+  pos: new THREE.Vector3(6.005, 0.24, 0),  // world position (set on entry)
+  yaw: 0,            // user head turn (left/right)
+  pitch: 0,          // user head turn (up/down)
+  orbitSpeed: 0.13,  // rad/sec the ship sweeps around the hole
   lookSpeed: 0.0026,
+  entryPos: new THREE.Vector3(6.005, 0.24, 0),
 };
 const FPS_LIMITS = { minR: 2, maxR: 200, pitch: 1.4 };
-
-function fpsApplyOrbit() {
-  FPS.radius = Math.hypot(FPS.rMid, FPS.floatH);
-  FPS.phi = Math.atan2(FPS.rMid, FPS.floatH); // polar angle from +Y axis
-}
-
-// Scripted plunge across the event horizon (HORIZON = 1.0 in shader units).
-// radius eases from startR down to minR (well inside the horizon) with an
-// accelerating infall; the camera always faces the centre, so the black-hole
-// shadow swells to fill the screen and then goes black once r < HORIZON.
-const FALL = {
-  startR: 30,      // starting radial distance (rs)
-  minR: 0.12,      // final radial distance — safely inside the horizon
-  dur: 11.0,       // seconds per plunge cycle
-  theta0: 0.7,
-  phiBase: 1.25,   // slightly above the equatorial plane so the disk stays visible
-};
-let fallT = 0;     // seconds elapsed within the current plunge (loops at dur)
-
-function setFallCam(t) {
-  const p = THREE.MathUtils.clamp(t / FALL.dur, 0, 1);
-  const ease = Math.pow(1 - p, 3.0);                 // slow start, rapid plunge
-  const radius = FALL.startR * ease + FALL.minR;
-  const theta = FALL.theta0 + p * 1.2 + 0.2 * Math.sin(p * 6.0);
-  const phi = FALL.phiBase + 0.18 * Math.sin(p * 5.0);
-  controls.setSpherical(radius, phi, theta);
-  controls.target.set(0, 0, 0);
-}
+const FPS_SPEED = 5.0;   // flight speed in Schwarzschild radii per second
+const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+const _keys = Object.create(null);  // held movement-key state
 
 
 // uniform store
@@ -228,29 +199,10 @@ const _tmp = new THREE.Vector3();
 
 function updateCameraUniforms() {
   if (fpsMode) {
-    // Orbit position around the hole (theta advances in the loop).
-    const sp = Math.sin(FPS.phi);
-    const cp = Math.cos(FPS.phi);
-    controls.position.set(
-      FPS.radius * sp * Math.sin(FPS.theta),
-      FPS.radius * cp,
-      FPS.radius * sp * Math.cos(FPS.theta)
-    );
-    // Auto-facing direction toward the hole (keeps it roughly centred).
-    _tmp.subVectors(controls.target, controls.position).normalize();
-    const baseYaw = Math.atan2(_tmp.x, _tmp.z);
-    const basePitch = Math.asin(THREE.MathUtils.clamp(_tmp.y, -1, 1));
-    const yaw = baseYaw + FPS.yawOffset;
-    const pitch = THREE.MathUtils.clamp(basePitch + FPS.pitchOffset, -FPS_LIMITS.pitch, FPS_LIMITS.pitch);
-    const cy = Math.cos(pitch);
-    const sy = Math.sin(pitch);
-    _forward.set(cy * Math.sin(yaw), sy, cy * Math.cos(yaw));
-    _right.crossVectors(_forward, _worldUp);
-    if (_right.lengthSq() < 1e-6) _right.set(1, 0, 0);
-    _right.normalize();
-    _up.crossVectors(_right, _forward).normalize();
-
-    U.uCamPos.value.copy(controls.position);
+    // Position + look basis are computed each frame in the loop (FPS branch),
+    // then stored in FPS.pos / _forward / _right / _up for reuse here.
+    controls.position.copy(FPS.pos);
+    U.uCamPos.value.copy(FPS.pos);
     U.uCamForward.value.copy(_forward);
     U.uCamRight.value.copy(_right);
     U.uCamUp.value.copy(_up);
@@ -304,16 +256,13 @@ function loop() {
 
   if (!paused) simTime += dt * timeScale;
 
-  if (fallMode) {
-    if (!paused) {
-      fallT += dt * timeScale;
-      if (fallT > FALL.dur) fallT -= FALL.dur;   // loop the plunge
-    }
-    setFallCam(fallT);
-  } else if (cinematic) {
+  if (cinematic) {
     setCinematicCam(simTime);
   } else if (fpsMode && !paused) {
-    FPS.theta += FPS.orbitSpeed * dt * timeScale;
+    // Orbital sweep around the hole, then manual flight along the view dir.
+    FPS.pos.applyAxisAngle(_worldUp, FPS.orbitSpeed * dt * timeScale);
+    computeFPSBasis();
+    applyFPSNav(dt);
   } else if (tween) {
     const s = controls.spherical;
     s.radius += (tween.radius - s.radius) * 0.06;
@@ -323,6 +272,12 @@ function loop() {
         Math.abs(tween.phi - s.phi) < 0.01 &&
         Math.abs(tween.theta - s.theta) < 0.01) {
       tween = null;
+      if (pendingFPS) {
+        // Arrived: hand control to the cockpit camera.
+        FPS.pos.copy(FPS.entryPos);
+        FPS.yaw = 0; FPS.pitch = 0;
+        setFPSActive();
+      }
     }
   }
 
@@ -423,7 +378,6 @@ function buildUI() {
     ['Preset 3', () => gotoPreset(2)],
     ['Preset 4', () => gotoPreset(3)],
     ['Starship', () => gotoPreset(4)],
-    ['Falling', () => gotoPreset(5)],
     ['Quality: ' + quality, cycleQuality],
     ['Cinematic', toggleCinematic],
     ['Music', toggleMusic],
@@ -447,9 +401,8 @@ function buildUI() {
       <h2>GARGANTUA — Controls</h2>
       <ul>
         <li><b>Drag</b> orbit · <b>Wheel / pinch</b> zoom · <b>Right-drag</b> pan</li>
-        <li><b>0-9</b> debug views · <b>F1-F6</b> view presets (5 = Starship cockpit, 6 = Falling into horizon)</li>
-        <li><b>Starship FPS</b>: ship rides mid-disk above the plane (dist-to-horizon = dist-to-disk-edge); <b>drag</b> to look around, <b>wheel</b> to change orbit radius</li>
-        <li><b>Falling</b>: scripted plunge toward the hole; the shadow swells to fill the screen and goes black once you cross the event horizon (r &lt; 1), then loops</li>
+        <li><b>0-9</b> debug views · <b>F1-F5</b> view presets (5 = Starship cockpit)</li>
+        <li><b>Starship FPS</b>: ship rides mid-disk above the plane (dist-to-horizon = dist-to-disk-edge); <b>drag</b> to look, <b>wheel</b> to change orbit radius, <b>W/A/S/D</b> fly forward/back/strafe, <b>Q/E</b> down/up</li>
         <li><b>C</b> cinematic cam · <b>Space / P</b> pause · <b>[ ]</b> quality down/up</li>
         <li><b>H</b> HUD · <b>G</b> panel · <b>M</b> music · <b>S</b> screenshot · <b>R</b> reset · <b>?</b> this</li>
       </ul>
@@ -462,10 +415,9 @@ function updateHUD() {
   const stats = document.getElementById('hud-stats');
   if (!stats) return;
   const cam = controls.getSpherical();
-  const dist = fpsMode ? FPS.radius.toFixed(1) + ' (FPS)' : cam.radius.toFixed(1);
+  const dist = fpsMode ? FPS.pos.length().toFixed(1) + ' (FPS)' : cam.radius.toFixed(1);
   let mode;
-  if (fallMode) mode = (cam.radius < 1.0) ? '<b>FALLEN IN</b>' : '<b>FALLING</b>';
-  else if (fpsMode) mode = '<b>STARSHIP</b>';
+  if (fpsMode) mode = '<b>STARSHIP</b>';
   else if (cinematic) mode = '<b>CINEMATIC</b>';
   else mode = paused ? '<b>PAUSED</b>' : 'interactive';
   stats.innerHTML = `
@@ -480,60 +432,96 @@ function updateHUD() {
 // ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
-function enterFPS(i) {
+function posFromSpherical(radius, phi, theta) {
+  const sp = Math.sin(phi);
+  return new THREE.Vector3(
+    radius * sp * Math.sin(theta),
+    radius * Math.cos(phi),
+    radius * sp * Math.cos(theta)
+  );
+}
+function syncSphericalFromPos(pos) {
+  const r = pos.length();
+  const phi = Math.acos(THREE.MathUtils.clamp(pos.y / r, -1, 1));
+  const theta = Math.atan2(pos.x, pos.z);
+  controls.setSpherical(r, phi, theta);
+}
+
+// Compute the cockpit look basis (forward/right/up) from the ship position and
+// the current yaw/pitch head offsets. Auto-facing keeps the hole centred.
+function computeFPSBasis() {
+  _tmp.subVectors(controls.target, FPS.pos).normalize();
+  const baseYaw = Math.atan2(_tmp.x, _tmp.z);
+  const basePitch = Math.asin(THREE.MathUtils.clamp(_tmp.y, -1, 1));
+  const yaw = baseYaw + FPS.yaw;
+  const pitch = THREE.MathUtils.clamp(basePitch + FPS.pitch, -FPS_LIMITS.pitch, FPS_LIMITS.pitch);
+  const cy = Math.cos(pitch), sy = Math.sin(pitch);
+  _forward.set(cy * Math.sin(yaw), sy, cy * Math.cos(yaw));
+  _right.crossVectors(_forward, _worldUp);
+  if (_right.lengthSq() < 1e-6) _right.set(1, 0, 0);
+  _right.normalize();
+  _up.crossVectors(_right, _forward).normalize();
+}
+
+function applyFPSNav(dt) {
+  const step = FPS_SPEED * dt * timeScale;
+  if (_keys['KeyW'] || _keys['ArrowUp'])    FPS.pos.addScaledVector(_forward, step);
+  if (_keys['KeyS'] || _keys['ArrowDown'])  FPS.pos.addScaledVector(_forward, -step);
+  if (_keys['KeyD'] || _keys['ArrowRight']) FPS.pos.addScaledVector(_right, step);
+  if (_keys['KeyA'] || _keys['ArrowLeft'])  FPS.pos.addScaledVector(_right, -step);
+  if (_keys['KeyE']) FPS.pos.addScaledVector(_worldUp, step);
+  if (_keys['KeyQ']) FPS.pos.addScaledVector(_worldUp, -step);
+  const r = FPS.pos.length();
+  if (r < 1.05) FPS.pos.setLength(1.05);       // never cross the horizon
+  else if (r > 400) FPS.pos.setLength(400);
+}
+
+function setFPSActive() {
   fpsMode = true;
   controls.enabled = false;
   document.body.classList.add('fps');
-  const p = PRESETS[i];
-  // Place the ship at the radial midpoint between the hole and the disk's
-  // outer edge (so distance-to-horizon == distance-to-disk-edge), then float
-  // it above the equatorial plane so the bright disk never blocks the view.
-  FPS.rMid = P.diskOuter * 0.5;
-  FPS.floatH = Math.max(P.diskOuter * 0.02, 0.15);
-  FPS.theta = p.theta;
-  if (p.orbitSpeed) FPS.orbitSpeed = p.orbitSpeed;
-  FPS.yawOffset = 0;
-  FPS.pitchOffset = 0;
-  fpsApplyOrbit();
-  cinematic = false;
+  pendingFPS = false;
   tween = null;
+  updateHUD();
+}
+
+// Smoothly glide the camera from wherever it is into the cockpit, then hand
+// control to the Starship FPS camera (matches the other presets' tween).
+function prepareFPS(i) {
+  const p = PRESETS[i];
+  const rMid = P.diskOuter * 0.5;
+  const floatH = Math.max(P.diskOuter * 0.02, 0.15);
+  const radius = Math.hypot(rMid, floatH);
+  const phi = Math.atan2(rMid, floatH);
+  FPS.entryPos = posFromSpherical(radius, phi, p.theta);
+  if (p.orbitSpeed) FPS.orbitSpeed = p.orbitSpeed;
+  exitFPS();                                   // sync spherical to current view
+  cinematic = false;
+  pendingFPS = true;
+  tween = { radius, phi, theta: p.theta };
   updateHUD();
 }
 
 function exitFPS() {
+  if (fpsMode) syncSphericalFromPos(FPS.pos);
   fpsMode = false;
   controls.enabled = true;
   document.body.classList.remove('fps');
+  pendingFPS = false;
 }
 
-function enterFall() {
-  fallMode = true;
-  fpsMode = false;
-  cinematic = false;
-  tween = null;
-  controls.enabled = false;          // scripted plunge; ignore user orbit
-  document.body.classList.remove('fps');
-  fallT = 0;
-  setFallCam(0);
-  updateHUD();
-}
-
-function exitFall() {
-  fallMode = false;
-  controls.enabled = true;
-}
+// public alias used by the API / URL layer
+function enterFPS(i) { prepareFPS(i); }
 
 function gotoPreset(i) {
   if (i < 0 || i >= PRESETS.length) return;
   const p = PRESETS[i];
   if (p.fps) {
-    enterFPS(i);
-  } else if (p.fall) {
-    enterFall();
+    prepareFPS(i);
   } else {
     exitFPS();
-    exitFall();
     cinematic = false;
+    pendingFPS = false;
     tween = { radius: p.radius, phi: p.phi, theta: p.theta };
   }
   scheduleSave();
@@ -554,26 +542,39 @@ function bindFPS() {
     const dx = e.clientX - lx;
     const dy = e.clientY - ly;
     lx = e.clientX; ly = e.clientY;
-    FPS.yawOffset -= dx * FPS.lookSpeed;
-    FPS.pitchOffset = THREE.MathUtils.clamp(
-      FPS.pitchOffset - dy * FPS.lookSpeed, -FPS_LIMITS.pitch, FPS_LIMITS.pitch);
+    FPS.yaw -= dx * FPS.lookSpeed;
+    FPS.pitch = THREE.MathUtils.clamp(
+      FPS.pitch - dy * FPS.lookSpeed, -FPS_LIMITS.pitch, FPS_LIMITS.pitch);
   };
   const up = () => { dragging = false; };
   const wheel = (e) => {
     if (!fpsMode) return;
     e.preventDefault();
-    // Wheel changes the orbital radius while keeping the float height, so the
-    // ship stays above the disk plane.
-    FPS.rMid = THREE.MathUtils.clamp(
-      FPS.rMid * Math.pow(0.95, e.deltaY * 0.01), FPS_LIMITS.minR, FPS_LIMITS.maxR);
-    fpsApplyOrbit();
+    // Wheel scales the ship's distance from the hole (along its xz radius),
+    // keeping the float height so it stays above the disk plane.
+    const radial = Math.hypot(FPS.pos.x, FPS.pos.z);
+    if (radial < 1e-4) return;
+    const k = THREE.MathUtils.clamp(
+      radial * Math.pow(0.95, e.deltaY * 0.01), FPS_LIMITS.minR, FPS_LIMITS.maxR) / radial;
+    FPS.pos.x *= k; FPS.pos.z *= k;
     updateHUD();
   };
+  const kd = (e) => {
+    if (!fpsMode || !e.code) return;
+    if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+    if (MOVE_KEYS.indexOf(e.code) >= 0) {
+      _keys[e.code] = true;
+      if (e.code.indexOf('Arrow') === 0) e.preventDefault();
+    }
+  };
+  const ku = (e) => { if (e.code) _keys[e.code] = false; };
   canvas.addEventListener('pointerdown', down);
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
   window.addEventListener('pointercancel', up);
   canvas.addEventListener('wheel', wheel, { passive: false });
+  window.addEventListener('keydown', kd);
+  window.addEventListener('keyup', ku);
 }
 
 function cycleQuality() {
@@ -617,10 +618,10 @@ function resetAll() {
   quality = 'High';
   applyQuality('High');
   exitFPS();
-  exitFall();
   controls.setSpherical(PRESETS[0].radius, PRESETS[0].phi, PRESETS[0].theta);
   controls.target.set(0, 0, 0);
   cinematic = false;
+  pendingFPS = false;
   U.uDebug.value = 0;
   simTime = 0;
   updateHUD();
@@ -668,9 +669,9 @@ function saveState() {
   try {
     const cam = controls.getSpherical();
     const state = {
-      P, quality, debug: U.uDebug.value, cinematic, fps: fpsMode, fall: fallMode,
+      P, quality, debug: U.uDebug.value, cinematic, fps: fpsMode,
       cam: { radius: cam.radius, phi: cam.phi, theta: cam.theta },
-      fpsState: { rMid: FPS.rMid, floatH: FPS.floatH, theta: FPS.theta, yawOffset: FPS.yawOffset, pitchOffset: FPS.pitchOffset },
+      fpsState: { pos: [FPS.pos.x, FPS.pos.y, FPS.pos.z], yaw: FPS.yaw, pitch: FPS.pitch },
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (e) { /* ignore */ }
@@ -692,28 +693,19 @@ function loadState() {
     if (typeof s.debug === 'number') U.uDebug.value = s.debug;
     if (s.cam) controls.setSpherical(s.cam.radius, s.cam.phi, s.cam.theta);
     cinematic = !!s.cinematic;
-    if (s.fall) {
-      fallMode = true;
-      fpsMode = false;
-      controls.enabled = false;
-      document.body.classList.remove('fps');
-      cinematic = false;
-      fallT = 0;
-      setFallCam(0);
-    }
     if (s.fps) {
-      fpsMode = true;
-      controls.enabled = false;
-      document.body.classList.add('fps');
       if (s.fpsState) {
-        if (typeof s.fpsState.rMid === 'number') FPS.rMid = s.fpsState.rMid;
-        if (typeof s.fpsState.floatH === 'number') FPS.floatH = s.fpsState.floatH;
-        FPS.theta = s.fpsState.theta;
-        FPS.yawOffset = s.fpsState.yawOffset || 0;
-        FPS.pitchOffset = s.fpsState.pitchOffset || 0;
-        fpsApplyOrbit();
+        if (Array.isArray(s.fpsState.pos)) {
+          FPS.pos.set(s.fpsState.pos[0], s.fpsState.pos[1], s.fpsState.pos[2]);
+        } else if (typeof s.fpsState.rMid === 'number') {
+          const rMid = s.fpsState.rMid;
+          const floatH = s.fpsState.floatH || 0.15;
+          FPS.pos.copy(posFromSpherical(Math.hypot(rMid, floatH), Math.atan2(rMid, floatH), s.fpsState.theta || 0.6));
+        }
+        FPS.yaw = s.fpsState.yaw || 0;
+        FPS.pitch = s.fpsState.pitch || 0;
       }
-      cinematic = false;
+      setFPSActive();
     }
   } catch (e) { /* ignore */ }
 }
@@ -730,16 +722,13 @@ function applyURL() {
   const pr = parseInt(params.get('preset'), 10);
   if (!isNaN(pr) && pr >= 1 && pr <= PRESETS.length) {
     const p = PRESETS[pr - 1];
-    if (p.fps) enterFPS(pr - 1);
-    else if (p.fall) enterFall();
+    if (p.fps) prepareFPS(pr - 1);
     else {
       exitFPS();
-      exitFall();
       controls.setSpherical(p.radius, p.phi, p.theta);
     }
   }
-  if (params.get('fps') === '1') enterFPS(PRESETS.length - 1);
-  if (params.get('fall') === '1') enterFall();
+  if (params.get('fps') === '1') prepareFPS(PRESETS.length - 1);
   const cam = params.get('cam');
   if (cam) {
     const parts = cam.split(',').map(parseFloat);
@@ -755,13 +744,14 @@ function applyURL() {
 function onKey(e) {
   if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
   const k = e.key;
+  // In Starship mode WASD/QE drive flight; don't let them fire hotkeys.
+  if (fpsMode && /^[wasdqeWASDQE]$/.test(k)) return;
   if (k >= '0' && k <= '9') {
     U.uDebug.value = parseInt(k, 10);
     updateHUD();
     scheduleSave();
   } else if (k === 'c' || k === 'C') {
     if (fpsMode) exitFPS();
-    if (fallMode) exitFall();
     toggleCinematic();
   } else if (k === 'h' || k === 'H') {
     toggleHUD();
@@ -787,8 +777,8 @@ function onKey(e) {
     const idx = QUALITY_ORDER.indexOf(quality);
     applyQuality(QUALITY_ORDER[Math.min(QUALITY_ORDER.length - 1, idx + 1)]);
     updateHUD();
-  } else if (k === 'F1' || k === 'F2' || k === 'F3' || k === 'F4' || k === 'F5' || k === 'F6') {
-    gotoPreset({ F1: 0, F2: 1, F3: 2, F4: 3, F5: 4, F6: 5 }[k]);
+  } else if (k === 'F1' || k === 'F2' || k === 'F3' || k === 'F4' || k === 'F5') {
+    gotoPreset({ F1: 0, F2: 1, F3: 2, F4: 3, F5: 4 }[k]);
   }
 }
 
@@ -885,11 +875,9 @@ function init() {
     capture: (name) => capture(name),
     gotoPreset: (i) => gotoPreset((i | 0) - 1),
     toggleCinematic: () => toggleCinematic(),
-    setFPS: (b) => { if (b) enterFPS(PRESETS.length - 1); else exitFPS(); },
+    setFPS: (b) => { if (b) prepareFPS(PRESETS.length - 1); else exitFPS(); },
     isFPS: () => fpsMode,
-    getFPS: () => ({ rMid: FPS.rMid, floatH: FPS.floatH, radius: FPS.radius, phi: FPS.phi, theta: FPS.theta }),
-    setFall: (b) => { if (b) enterFall(); else exitFall(); },
-    isFall: () => fallMode,
+    getFPS: () => ({ x: FPS.pos.x, y: FPS.pos.y, z: FPS.pos.z, radius: FPS.pos.length(), phi: Math.acos(THREE.MathUtils.clamp(FPS.pos.y / FPS.pos.length(), -1, 1)) }),
     presets: PRESETS.map((p) => p.name),
   };
 

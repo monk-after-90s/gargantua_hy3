@@ -21,7 +21,7 @@ export class OrbitLite {
     this.zoomSpeed = 1.0;
     this.panSpeed = 1.0;
 
-    this.minR = 3.4;
+    this.minR = 2.0;
     this.maxR = 260;
     this.minPhi = 0.06;
     this.maxPhi = Math.PI - 0.06;
